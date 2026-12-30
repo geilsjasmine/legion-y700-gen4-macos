@@ -1,0 +1,65 @@
+name: Build main-only apps (EldenVoice, EldenStatus, EldenToolbox)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-main-apps:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          swiftc --version
+
+      - name: Install Rust toolchain (stable, host arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Build EldenVoice (TinyASR native lib + Swift)
+        run: bash tools/EldenVoice/build_elden_voice.sh
+
+      - name: Build EldenStatus (main)
+        run: bash tools/EldenStatus/build_elden_status.sh --out "$GITHUB_WORKSPACE/out/EldenStatus"
+
+      - name: Build EldenToolbox (main)
+        run: bash tools/EldenToolbox/build_elden_toolbox.sh --out "$GITHUB_WORKSPACE/out/EldenToolbox" --skip-tests
+
+      - name: Collect artifacts
+        run: |
+          set -e
+          OUT="$GITHUB_WORKSPACE/out"
+          FINAL="$OUT/final"
+          mkdir -p "$FINAL"
+          cp -R tools/EldenVoice/build/EldenVoice.app "$FINAL/"
+          cp -R "$OUT/EldenStatus/EldenStatus.app" "$FINAL/"
+          cp -R "$OUT/EldenToolbox/EldenToolbox.app" "$FINAL/"
+          find "$OUT/EldenStatus" -maxdepth 1 -type f -perm -111 -exec cp {} "$FINAL/" \;
+          ls -la "$FINAL"
+          cd "$FINAL"
+          tar -czf "$OUT/elden-main-apps.tar.gz" .
+          shasum -a 256 "$OUT/elden-main-apps.tar.gz" | tee "$OUT/elden-main-apps.tar.gz.sha256"
+          for app in EldenVoice.app EldenStatus.app EldenToolbox.app; do
+            echo "== $app =="
+            find "$app" -type f \( -perm -111 -o -name Info.plist \) -maxdepth 8 | sort | head -20
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" || true
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: elden-main-apps
+          path: |
+            out/elden-main-apps.tar.gz
+            out/elden-main-apps.tar.gz.sha256
+          retention-days: 14
